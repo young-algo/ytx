@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import json
+import logging
+from datetime import datetime
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 
 class State:
@@ -12,8 +16,15 @@ class State:
         if path.exists():
             try:
                 self._data = json.loads(path.read_text())
-            except json.JSONDecodeError:
-                self._data = {}
+            except json.JSONDecodeError as e:
+                ts = datetime.now().strftime("%Y%m%dT%H%M%S")
+                backup = path.with_name(f"{path.stem}.corrupt.{ts}.json")
+                try:
+                    backup.write_text(path.read_text())
+                except Exception:
+                    pass
+                log.error("State file corrupt: %s, backup at %s, error: %s", path, backup, e)
+                raise RuntimeError(f"State file corrupt, backup saved at {backup}") from e
         else:
             self._data = {}
         self._data.setdefault("seen_video_ids", [])
