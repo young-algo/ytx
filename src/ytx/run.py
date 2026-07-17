@@ -7,12 +7,30 @@ from pathlib import Path
 from .cleanup import cleanup
 from .config import Settings
 from .notify import notify
-from .render import output_path, render_markdown
+from .render import atomic_write, output_path, render_markdown
 from .state import State
 from .transcribe import get_transcript
 from .youtube import VideoMeta, fetch_playlist_items, fetch_video_metadata
 
 log = logging.getLogger(__name__)
+
+LOG_ROTATE_SIZE = 10 * 1024 * 1024  # 10MB
+
+
+def _rotate_logs_if_needed() -> None:
+    """Rotate ytx logs if >10MB."""
+    log_dir = Path.home() / "Library" / "Logs" / "ytx"
+    for name in ["ytx.out.log", "ytx.err.log"]:
+        p = log_dir / name
+        if p.exists() and p.stat().st_size > LOG_ROTATE_SIZE:
+            backup = log_dir / f"{name}.1"
+            try:
+                if backup.exists():
+                    backup.unlink()
+                p.rename(backup)
+                log.info("Rotated log %s to %s (was %d bytes)", p, backup, LOG_ROTATE_SIZE)
+            except Exception as e:
+                log.warning("Log rotation failed for %s: %s", p, e)
 
 
 def process_video(settings: Settings, meta: VideoMeta) -> Path:
@@ -33,8 +51,9 @@ def process_video(settings: Settings, meta: VideoMeta) -> Path:
     )
 
     out = output_path(settings.output_dir, meta)
-    out.write_text(
-        render_markdown(meta, cleaned, source=source, raw_chars=len(text))
+    atomic_write(
+        out,
+        render_markdown(meta, cleaned, source=source, raw_chars=len(text)),
     )
     log.info("  wrote %s", out)
 
@@ -45,6 +64,7 @@ def process_video(settings: Settings, meta: VideoMeta) -> Path:
 
 def run_once(settings: Settings, *, force: bool = False) -> int:
     """Poll the playlist once. Returns count of new transcripts written."""
+    _rotate_logs_if_needed()
     settings.output_dir.mkdir(parents=True, exist_ok=True)
     state = State(settings.state_dir / "state.json")
 
@@ -64,13 +84,13 @@ def run_once(settings: Settings, *, force: bool = False) -> int:
             processed += 1
         except Exception as e:
             log.exception("Failed to process %s: %s", meta.video_id, e)
-            # Don't mark seen — retry on next run
 
     return processed
 
 
 def process_single_url(settings: Settings, video_id: str) -> Path:
     """Fetch metadata for one video (not from a playlist) and process it."""
+    _rotate_logs_if_needed()
     settings.output_dir.mkdir(parents=True, exist_ok=True)
     meta = fetch_video_metadata(settings.youtube_api_key, video_id)
     return process_video(settings, meta)

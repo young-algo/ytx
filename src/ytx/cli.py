@@ -1,6 +1,7 @@
 """ytx command-line interface."""
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import shutil
@@ -39,6 +40,9 @@ def _parse_video_id(url: str) -> str:
 
 
 def _setup_logging(verbose: bool) -> None:
+    if logging.getLogger().hasHandlers():
+        logging.getLogger().setLevel(logging.DEBUG if verbose else logging.INFO)
+        return
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
         format="%(message)s",
@@ -47,19 +51,29 @@ def _setup_logging(verbose: bool) -> None:
     logging.getLogger("googleapiclient.discovery").setLevel(logging.WARNING)
 
 
+def handle_fetch_error(func):
+    """Decorator to handle PlaylistFetchError with user-friendly message."""
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except PlaylistFetchError as e:
+            console.print(f"[red]YouTube API failed:[/red] {e}")
+            raise typer.Exit(1)
+    return wrapper
+
+
 @app.command()
+@handle_fetch_error
 def run(verbose: bool = typer.Option(False, "-v", "--verbose")) -> None:
     """Poll the playlist once and process any new videos."""
     _setup_logging(verbose)
-    try:
-        n = run_once(get_settings())
-    except PlaylistFetchError as e:
-        console.print(f"[red]YouTube API failed:[/red] {e}")
-        raise typer.Exit(1)
+    n = run_once(get_settings())
     console.print(f"[green]Done.[/green] Processed {n} new video(s).")
 
 
 @app.command()
+@handle_fetch_error
 def single(
     url: str = typer.Argument(..., help="YouTube video URL (watch, youtu.be, or shorts)"),
     verbose: bool = typer.Option(False, "-v", "--verbose"),
@@ -67,23 +81,16 @@ def single(
     """Transcribe and clean a single YouTube video URL (no playlist required)."""
     _setup_logging(verbose)
     video_id = _parse_video_id(url)
-    try:
-        out = process_single_url(get_settings(), video_id)
-    except PlaylistFetchError as e:
-        console.print(f"[red]YouTube API failed:[/red] {e}")
-        raise typer.Exit(1)
+    out = process_single_url(get_settings(), video_id)
     console.print(f"[green]Done.[/green] Wrote {out}")
 
 
 @app.command()
+@handle_fetch_error
 def backfill(verbose: bool = typer.Option(False, "-v", "--verbose")) -> None:
     """Process every video in the playlist, including ones already seen."""
     _setup_logging(verbose)
-    try:
-        n = run_once(get_settings(), force=True)
-    except PlaylistFetchError as e:
-        console.print(f"[red]YouTube API failed:[/red] {e}")
-        raise typer.Exit(1)
+    n = run_once(get_settings(), force=True)
     console.print(f"[green]Done.[/green] Processed {n} video(s).")
 
 
@@ -146,7 +153,6 @@ def install_launchd(
     log_dir = Path.home() / "Library" / "Logs" / "ytx"
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    # Pick up Homebrew binaries (ffmpeg) on Apple Silicon and Intel
     path_env = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
     plist = f"""<?xml version="1.0" encoding="UTF-8"?>
