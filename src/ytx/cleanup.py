@@ -51,8 +51,7 @@ CHUNK_PROMPT_SUFFIX = """
 just produce cleaned `## ` sections for this segment.]"""
 
 
-# Rough char->token ratio of 4. We aim well under context limits.
-SINGLE_PASS_CHAR_LIMIT = 100_000  # ~25k tokens
+SINGLE_PASS_CHAR_LIMIT = 100_000
 CHUNK_CHAR_SIZE = 80_000
 
 
@@ -82,7 +81,11 @@ def _call(client: anthropic.Anthropic, model: str, prompt: str) -> str:
         max_tokens=16000,
         messages=[{"role": "user", "content": prompt}],
     )
-    return "".join(b.text for b in msg.content if getattr(b, "type", None) == "text")
+    text = "".join(b.text for b in msg.content if getattr(b, "type", None) == "text")
+    if not text.strip():
+        log.error("Claude returned empty response for model %s", model)
+        raise RuntimeError("Claude returned empty response")
+    return text
 
 
 def cleanup(
@@ -94,11 +97,14 @@ def cleanup(
     model: str,
     api_key: str,
 ) -> str:
-    client = anthropic.Anthropic(api_key=api_key)
+    client = anthropic.Anthropic(api_key=api_key, max_retries=3)
+
+    # Escape braces in transcript to prevent KeyError in .format()
+    safe_transcript = transcript.replace("{", "{{").replace("}", "}}")
 
     if len(transcript) <= SINGLE_PASS_CHAR_LIMIT:
         prompt = CLEANUP_PROMPT.format(
-            title=title, channel=channel, url=url, transcript=transcript
+            title=title, channel=channel, url=url, transcript=safe_transcript
         )
         return _call(client, model, prompt).strip()
 
@@ -110,14 +116,15 @@ def cleanup(
     chunks = _chunk(transcript)
     parts: list[str] = []
     for idx, ch in enumerate(chunks, 1):
-        if idx == 1:
-            prompt = CLEANUP_PROMPT.format(
-                title=title, channel=channel, url=url, transcript=ch
-            )
-        else:
-            prompt = CLEANUP_PROMPT.format(
-                title=title, channel=channel, url=url, transcript=ch
-            ) + CHUNK_PROMPT_SUFFIX.format(part=idx, total=len(chunks))
+        safe_ch = ch.replace("{", "{{").replace("}", "}}")
+        base_prompt = CLEANUP_PROMPT.format(
+            title=title, channel=channel, url=url, transcript=safe_ch
+        )
+        prompt = (
+            base_prompt
+            if idx == 1
+            else base_prompt + CHUNK_PROMPT_SUFFIX.format(part=idx, total=len(chunks))
+        )
         log.info("Cleanup chunk %d/%d", idx, len(chunks))
         parts.append(_call(client, model, prompt).strip())
 
