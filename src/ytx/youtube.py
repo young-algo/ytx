@@ -63,6 +63,40 @@ def _http_error_message(e: HttpError, playlist_id: str) -> str:
     return f"YouTube API failed while fetching playlist {playlist_id!r}."
 
 
+def fetch_video_metadata(api_key: str, video_id: str) -> VideoMeta:
+    """Fetch metadata for a single video via videos.list (no playlist required)."""
+    yt = build("youtube", "v3", developerKey=api_key, cache_discovery=False)
+    try:
+        resp = yt.videos().list(part="snippet", id=video_id).execute()
+    except HttpError as e:
+        status = getattr(getattr(e, "resp", None), "status", None)
+        if status == 404:
+            raise PlaylistFetchError(
+                f"Video {video_id!r} was not found (private, deleted, or bad ID)."
+            ) from None
+        raise PlaylistFetchError(
+            f"YouTube API returned HTTP {status} while fetching video {video_id!r}."
+        ) from None
+
+    items = resp.get("items", [])
+    if not items:
+        raise PlaylistFetchError(
+            f"Video {video_id!r} was not found (private, deleted, or bad ID)."
+        )
+    sn = items[0]["snippet"]
+    return VideoMeta(
+        video_id=video_id,
+        title=sn.get("title", "(untitled)"),
+        channel=sn.get("channelTitle") or "Unknown",
+        published_at=(
+            _parse_dt(sn["publishedAt"]) if sn.get("publishedAt")
+            else datetime.now().astimezone()
+        ),
+        description=sn.get("description", ""),
+        url=f"https://www.youtube.com/watch?v={video_id}",
+    )
+
+
 def fetch_playlist_items(api_key: str, playlist_id: str) -> list[VideoMeta]:
     """Return all items in a playlist, newest-first based on the playlist order."""
     yt = build("youtube", "v3", developerKey=api_key, cache_discovery=False)

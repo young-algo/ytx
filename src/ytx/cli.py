@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,7 +12,7 @@ from rich.console import Console
 from rich.logging import RichHandler
 
 from .config import get_settings
-from .run import run_once
+from .run import process_single_url, run_once
 from .youtube import PlaylistFetchError
 
 app = typer.Typer(
@@ -19,9 +20,22 @@ app = typer.Typer(
     no_args_is_help=True,
     help="YouTube playlist → cleaned markdown transcripts.",
 )
+
 console = Console()
 
 LABEL = "com.user.ytx"
+
+_VIDEO_ID_RE = re.compile(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})")
+
+
+def _parse_video_id(url: str) -> str:
+    m = _VIDEO_ID_RE.search(url)
+    if not m:
+        raise typer.BadParameter(
+            f"Could not extract a video ID from {url!r}. "
+            "Expected a URL like https://www.youtube.com/watch?v=… or https://youtu.be/…"
+        )
+    return m.group(1)
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -43,6 +57,22 @@ def run(verbose: bool = typer.Option(False, "-v", "--verbose")) -> None:
         console.print(f"[red]YouTube API failed:[/red] {e}")
         raise typer.Exit(1)
     console.print(f"[green]Done.[/green] Processed {n} new video(s).")
+
+
+@app.command()
+def single(
+    url: str = typer.Argument(..., help="YouTube video URL (watch, youtu.be, or shorts)"),
+    verbose: bool = typer.Option(False, "-v", "--verbose"),
+) -> None:
+    """Transcribe and clean a single YouTube video URL (no playlist required)."""
+    _setup_logging(verbose)
+    video_id = _parse_video_id(url)
+    try:
+        out = process_single_url(get_settings(), video_id)
+    except PlaylistFetchError as e:
+        console.print(f"[red]YouTube API failed:[/red] {e}")
+        raise typer.Exit(1)
+    console.print(f"[green]Done.[/green] Wrote {out}")
 
 
 @app.command()
