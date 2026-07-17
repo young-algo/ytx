@@ -6,14 +6,21 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from googleapiclient.errors import HttpError
-from googleapiclient.discovery import build
+
+from .cache import get_youtube_client
 
 
-def slugify(text: str, max_len: int = 60) -> str:
+def slugify(text: str, max_len: int = 60, fallback: str | None = None) -> str:
+    """Slugify preserving unicode letters via \\w UNICODE flag, with fallback."""
     text = text.lower()
-    text = re.sub(r"[^a-z0-9]+", "-", text)
+    # Use \\w with UNICODE to preserve unicode letters, replace non-word with -
+    text = re.sub(r"[^\w]+", "-", text, flags=re.UNICODE)
     text = text.strip("-")
-    return text[:max_len].rstrip("-") or "untitled"
+    result = text[:max_len].rstrip("-") or "untitled"
+    if result == "untitled" and fallback:
+        # Fallback to video_id or provided fallback, truncated
+        return fallback[:max_len].rstrip("-") or "untitled"
+    return result
 
 
 @dataclass
@@ -27,11 +34,11 @@ class VideoMeta:
 
     @property
     def title_slug(self) -> str:
-        return slugify(self.title)
+        return slugify(self.title, fallback=self.video_id)
 
     @property
     def channel_slug(self) -> str:
-        return slugify(self.channel, max_len=30)
+        return slugify(self.channel, max_len=30, fallback=self.video_id)
 
 
 def _parse_dt(iso: str) -> datetime:
@@ -65,7 +72,7 @@ def _http_error_message(e: HttpError, playlist_id: str) -> str:
 
 def fetch_video_metadata(api_key: str, video_id: str) -> VideoMeta:
     """Fetch metadata for a single video via videos.list (no playlist required)."""
-    yt = build("youtube", "v3", developerKey=api_key, cache_discovery=False)
+    yt = get_youtube_client(api_key)
     try:
         resp = yt.videos().list(part="snippet", id=video_id).execute()
     except HttpError as e:
@@ -99,7 +106,7 @@ def fetch_video_metadata(api_key: str, video_id: str) -> VideoMeta:
 
 def fetch_playlist_items(api_key: str, playlist_id: str) -> list[VideoMeta]:
     """Return all items in a playlist, newest-first based on the playlist order."""
-    yt = build("youtube", "v3", developerKey=api_key, cache_discovery=False)
+    yt = get_youtube_client(api_key)
     items: list[VideoMeta] = []
     page_token: str | None = None
     while True:
@@ -119,7 +126,6 @@ def fetch_playlist_items(api_key: str, playlist_id: str) -> list[VideoMeta]:
             vid = cd.get("videoId") or sn.get("resourceId", {}).get("videoId")
             if not vid:
                 continue
-            # Skip private/deleted items
             if sn.get("title") in ("Private video", "Deleted video"):
                 continue
             published = cd.get("videoPublishedAt") or sn.get("publishedAt")
