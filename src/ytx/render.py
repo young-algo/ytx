@@ -1,16 +1,30 @@
+# src/ytx/render.py
 """Render the final markdown file with YAML frontmatter."""
 from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
 
+import yaml
+
 from .youtube import VideoMeta
 
 
 def _yaml_str(s: str) -> str:
-    """Quote a string for YAML, escaping double quotes and backslashes."""
-    s = s.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{s}"'
+    """Quote a string for YAML using yaml.safe_dump for correctness."""
+    # Use safe_dump to handle newlines, quotes, booleans, control chars
+    # safe_dump with default_style='"' gives double-quoted string
+    dumped = yaml.safe_dump(s, default_style='"', allow_unicode=True)
+    # safe_dump adds trailing newline and quotes, strip to get just the quoted string
+    # It returns '"value"\n' - we want '"value"'
+    return dumped.strip()
+
+
+def atomic_write(path: Path, content: str) -> None:
+    """Write content atomically via tmp file + replace."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    tmp.replace(path)
 
 
 def render_markdown(
@@ -38,5 +52,14 @@ def render_markdown(
 
 def output_path(out_dir: Path, meta: VideoMeta) -> Path:
     date = meta.published_at.strftime("%Y-%m-%d")
-    fname = f"{date}_{meta.channel_slug}_{meta.title_slug}.md"
-    return out_dir / fname
+    base = f"{date}_{meta.channel_slug}_{meta.title_slug}"
+    candidate = out_dir / f"{base}.md"
+    if not candidate.exists():
+        return candidate
+    # Try -2..-100
+    for n in range(2, 101):
+        candidate = out_dir / f"{base}-{n}.md"
+        if not candidate.exists():
+            return candidate
+    # Fallback to video_id
+    return out_dir / f"{base}_{meta.video_id}.md"
